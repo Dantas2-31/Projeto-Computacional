@@ -4,10 +4,8 @@ from tkinter import ttk, messagebox
 from datetime import date
 
 
-# ============================================================
-# CLASSE QUE REPRESENTA UM GASTO
-# ============================================================
 class GastosPessoais:
+    """Representa um gasto individual."""
     def __init__(self, descricao, valor, categoria, data_gasto):
         self.descricao = descricao
         self.valor = float(valor)
@@ -15,7 +13,6 @@ class GastosPessoais:
         self.data = data_gasto
 
     def gastos(self):
-        """Retorna os dados do gasto organizados em um dicionário."""
         return {
             "Descrição": self.descricao,
             "Valor": self.valor,
@@ -24,15 +21,14 @@ class GastosPessoais:
         }
 
 
-# ============================================================
-# CLASSE RESPONSÁVEL PELO BANCO DE DADOS
-# ============================================================
 class BancoDeDados:
+    """Gerencia os gastos e os orçamentos mensais no SQLite."""
     def __init__(self, nome_banco="gastos_pessoais.db"):
         self.conexao = sqlite3.connect(nome_banco)
-        self.criar_tabela()
+        self.criar_tabelas()
 
-    def criar_tabela(self):
+    def criar_tabelas(self):
+        # A tabela gastos é compatível com a versão anterior do projeto.
         self.conexao.execute("""
             CREATE TABLE IF NOT EXISTS gastos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,6 +36,15 @@ class BancoDeDados:
                 valor REAL NOT NULL,
                 categoria TEXT NOT NULL,
                 data TEXT NOT NULL
+            )
+        """)
+        self.conexao.execute("""
+            CREATE TABLE IF NOT EXISTS orcamentos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                mes INTEGER NOT NULL,
+                ano INTEGER NOT NULL,
+                valor REAL NOT NULL,
+                UNIQUE(mes, ano)
             )
         """)
         self.conexao.commit()
@@ -51,219 +56,311 @@ class BancoDeDados:
         """, (gasto.descricao, gasto.valor, gasto.categoria, gasto.data))
         self.conexao.commit()
 
-    def listar_gastos(self, categoria=None):
+    def listar_gastos(self, mes, ano, categoria="Todas"):
         cursor = self.conexao.cursor()
-
-        if categoria and categoria != "Todas":
+        if categoria != "Todas":
             cursor.execute("""
                 SELECT id, descricao, valor, categoria, data
                 FROM gastos
-                WHERE categoria = ?
+                WHERE strftime('%m', data) = ?
+                  AND strftime('%Y', data) = ?
+                  AND categoria = ?
                 ORDER BY data DESC, id DESC
-            """, (categoria,))
+            """, (f"{mes:02d}", str(ano), categoria))
         else:
             cursor.execute("""
                 SELECT id, descricao, valor, categoria, data
                 FROM gastos
+                WHERE strftime('%m', data) = ?
+                  AND strftime('%Y', data) = ?
                 ORDER BY data DESC, id DESC
-            """)
-
+            """, (f"{mes:02d}", str(ano)))
         return cursor.fetchall()
 
     def excluir_gasto(self, gasto_id):
         self.conexao.execute("DELETE FROM gastos WHERE id = ?", (gasto_id,))
         self.conexao.commit()
 
-    def consultar_totais(self):
+    def total_mensal(self, mes, ano):
+        cursor = self.conexao.cursor()
+        cursor.execute("""
+            SELECT COALESCE(SUM(valor), 0)
+            FROM gastos
+            WHERE strftime('%m', data) = ?
+              AND strftime('%Y', data) = ?
+        """, (f"{mes:02d}", str(ano)))
+        return cursor.fetchone()[0]
+
+    def totais_por_categoria(self, mes, ano):
         cursor = self.conexao.cursor()
         cursor.execute("""
             SELECT categoria, SUM(valor)
             FROM gastos
+            WHERE strftime('%m', data) = ?
+              AND strftime('%Y', data) = ?
             GROUP BY categoria
             ORDER BY categoria
-        """)
+        """, (f"{mes:02d}", str(ano)))
         return cursor.fetchall()
 
-    def total_geral(self):
+    def obter_orcamento(self, mes, ano):
         cursor = self.conexao.cursor()
-        cursor.execute("SELECT COALESCE(SUM(valor), 0) FROM gastos")
-        return cursor.fetchone()[0]
+        cursor.execute(
+            "SELECT valor FROM orcamentos WHERE mes = ? AND ano = ?",
+            (mes, ano)
+        )
+        resultado = cursor.fetchone()
+        return resultado[0] if resultado else 0.0
+
+    def salvar_orcamento(self, mes, ano, valor):
+        self.conexao.execute("""
+            INSERT INTO orcamentos (mes, ano, valor)
+            VALUES (?, ?, ?)
+            ON CONFLICT(mes, ano)
+            DO UPDATE SET valor = excluded.valor
+        """, (mes, ano, valor))
+        self.conexao.commit()
 
     def fechar(self):
         self.conexao.close()
 
 
-# ============================================================
-# INTERFACE GRÁFICA
-# ============================================================
 class AplicacaoGastos:
     def __init__(self, janela):
         self.janela = janela
-        self.janela.title("Controle de Gastos Pessoais")
-        self.janela.geometry("900x650")
-        self.janela.minsize(780, 560)
+        self.janela.title("Controle Mensal de Gastos")
+        self.janela.geometry("1050x760")
+        self.janela.minsize(850, 650)
 
         self.banco = BancoDeDados()
         self.categorias = [
-            "Alimentação",
-            "Transporte",
-            "Lazer",
-            "Estudos",
-            "Compras",
-            "Despesas"
+            "Alimentação", "Transporte", "Lazer",
+            "Estudos", "Compras", "Despesas"
+        ]
+        self.meses = [
+            "Janeiro", "Fevereiro", "Março", "Abril",
+            "Maio", "Junho", "Julho", "Agosto",
+            "Setembro", "Outubro", "Novembro", "Dezembro"
         ]
 
-        self.criar_interface()
-        self.atualizar_tabela()
-        self.atualizar_resumo()
+        hoje = date.today()
+        self.criar_interface(hoje)
+        self.atualizar_tela()
         self.janela.protocol("WM_DELETE_WINDOW", self.ao_fechar)
 
-    def criar_interface(self):
-        titulo = ttk.Label(
+    def criar_interface(self, hoje):
+        ttk.Label(
             self.janela,
-            text="Controle de Gastos Pessoais",
-            font=("Arial", 19, "bold")
-        )
-        titulo.pack(pady=(15, 10))
+            text="Controle Mensal de Gastos",
+            font=("Arial", 20, "bold")
+        ).pack(pady=(15, 10))
 
-        # Área para cadastrar gastos
-        quadro_formulario = ttk.LabelFrame(
-            self.janela, text="Cadastrar novo gasto", padding=12
+        # Seleção do mês e do ano que serão consultados.
+        quadro_periodo = ttk.LabelFrame(
+            self.janela, text="Período consultado", padding=10
         )
-        quadro_formulario.pack(fill="x", padx=15, pady=8)
+        quadro_periodo.pack(fill="x", padx=15, pady=5)
+
+        ttk.Label(quadro_periodo, text="Mês:").pack(side="left", padx=5)
+        self.selecao_mes = ttk.Combobox(
+            quadro_periodo, values=self.meses,
+            state="readonly", width=15
+        )
+        self.selecao_mes.current(hoje.month - 1)
+        self.selecao_mes.pack(side="left", padx=5)
+
+        ttk.Label(quadro_periodo, text="Ano:").pack(side="left", padx=(12, 3))
+        anos = [str(a) for a in range(hoje.year - 5, hoje.year + 6)]
+        self.selecao_ano = ttk.Combobox(
+            quadro_periodo, values=anos,
+            state="readonly", width=8
+        )
+        self.selecao_ano.set(str(hoje.year))
+        self.selecao_ano.pack(side="left", padx=5)
+
+        ttk.Button(
+            quadro_periodo, text="Consultar mês",
+            command=self.alterar_periodo
+        ).pack(side="left", padx=12)
+
+        # Formulário para cadastrar uma despesa.
+        quadro_formulario = ttk.LabelFrame(
+            self.janela, text="Cadastrar novo gasto", padding=10
+        )
+        quadro_formulario.pack(fill="x", padx=15, pady=7)
 
         ttk.Label(quadro_formulario, text="Descrição:").grid(
             row=0, column=0, sticky="w", padx=5, pady=5
         )
-        self.entrada_descricao = ttk.Entry(quadro_formulario, width=28)
-        self.entrada_descricao.grid(row=0, column=1, padx=5, pady=5, sticky="ew")
+        self.entrada_descricao = ttk.Entry(quadro_formulario, width=25)
+        self.entrada_descricao.grid(
+            row=0, column=1, padx=5, pady=5, sticky="ew"
+        )
 
         ttk.Label(quadro_formulario, text="Valor (R$):").grid(
             row=0, column=2, sticky="w", padx=5, pady=5
         )
-        self.entrada_valor = ttk.Entry(quadro_formulario, width=15)
+        self.entrada_valor = ttk.Entry(quadro_formulario, width=14)
         self.entrada_valor.grid(row=0, column=3, padx=5, pady=5)
 
         ttk.Label(quadro_formulario, text="Categoria:").grid(
             row=1, column=0, sticky="w", padx=5, pady=5
         )
         self.selecao_categoria = ttk.Combobox(
-            quadro_formulario,
-            values=self.categorias,
-            state="readonly",
-            width=25
+            quadro_formulario, values=self.categorias,
+            state="readonly", width=22
         )
+        self.selecao_categoria.set("Alimentação")
         self.selecao_categoria.grid(
             row=1, column=1, padx=5, pady=5, sticky="ew"
         )
-        self.selecao_categoria.set("Alimentação")
 
         ttk.Label(quadro_formulario, text="Data (AAAA-MM-DD):").grid(
             row=1, column=2, sticky="w", padx=5, pady=5
         )
-        self.entrada_data = ttk.Entry(quadro_formulario, width=15)
+        self.entrada_data = ttk.Entry(quadro_formulario, width=14)
         self.entrada_data.grid(row=1, column=3, padx=5, pady=5)
         self.entrada_data.insert(0, date.today().isoformat())
 
-        botao_adicionar = ttk.Button(
-            quadro_formulario,
-            text="Adicionar gasto",
+        ttk.Button(
+            quadro_formulario, text="Adicionar gasto",
             command=self.adicionar_gasto
-        )
-        botao_adicionar.grid(
-            row=0, column=4, rowspan=2, padx=12, pady=5, sticky="ns"
-        )
-
+        ).grid(row=0, column=4, rowspan=2, padx=12, pady=5, sticky="ns")
         quadro_formulario.columnconfigure(1, weight=1)
 
-        # Área da lista e dos filtros
-        quadro_lista = ttk.LabelFrame(
-            self.janela, text="Gastos registrados", padding=10
+        # Orçamento específico para o mês/ano selecionado.
+        quadro_orcamento = ttk.LabelFrame(
+            self.janela, text="Orçamento do mês", padding=10
         )
-        quadro_lista.pack(fill="both", expand=True, padx=15, pady=8)
+        quadro_orcamento.pack(fill="x", padx=15, pady=7)
+
+        ttk.Label(quadro_orcamento, text="Limite mensal (R$):").pack(
+            side="left", padx=5
+        )
+        self.entrada_orcamento = ttk.Entry(quadro_orcamento, width=16)
+        self.entrada_orcamento.pack(side="left", padx=5)
+
+        ttk.Button(
+            quadro_orcamento, text="Salvar orçamento",
+            command=self.salvar_orcamento
+        ).pack(side="left", padx=8)
+
+        self.rotulo_orcamento = ttk.Label(
+            quadro_orcamento, text="Orçamento: R$ 0,00"
+        )
+        self.rotulo_orcamento.pack(side="left", padx=15)
+
+        # Tabela de despesas cadastradas no período.
+        quadro_lista = ttk.LabelFrame(
+            self.janela, text="Gastos do mês", padding=10
+        )
+        quadro_lista.pack(fill="both", expand=True, padx=15, pady=7)
 
         barra_filtro = ttk.Frame(quadro_lista)
         barra_filtro.pack(fill="x", pady=(0, 8))
+        ttk.Label(barra_filtro, text="Categoria:").pack(side="left")
 
-        ttk.Label(barra_filtro, text="Filtrar por categoria:").pack(side="left")
         self.filtro_categoria = ttk.Combobox(
-            barra_filtro,
-            values=["Todas"] + self.categorias,
-            state="readonly",
-            width=18
+            barra_filtro, values=["Todas"] + self.categorias,
+            state="readonly", width=17
         )
         self.filtro_categoria.set("Todas")
-        self.filtro_categoria.pack(side="left", padx=8)
+        self.filtro_categoria.pack(side="left", padx=7)
         self.filtro_categoria.bind(
             "<<ComboboxSelected>>",
             lambda evento: self.atualizar_tabela()
         )
 
-        ttk.Button(
-            barra_filtro,
-            text="Atualizar lista",
-            command=self.atualizar_tabela
-        ).pack(side="left", padx=5)
-
         colunas = ("id", "descricao", "valor", "categoria", "data")
         self.tabela = ttk.Treeview(
-            quadro_lista,
-            columns=colunas,
-            show="headings",
-            height=12
+            quadro_lista, columns=colunas,
+            show="headings", height=9
         )
-
-        self.tabela.heading("id", text="ID")
-        self.tabela.heading("descricao", text="Descrição")
-        self.tabela.heading("valor", text="Valor")
-        self.tabela.heading("categoria", text="Categoria")
-        self.tabela.heading("data", text="Data")
-
-        self.tabela.column("id", width=45, anchor="center")
-        self.tabela.column("descricao", width=260)
-        self.tabela.column("valor", width=110, anchor="e")
-        self.tabela.column("categoria", width=140, anchor="center")
-        self.tabela.column("data", width=110, anchor="center")
+        cabecalhos = {
+            "id": "ID", "descricao": "Descrição",
+            "valor": "Valor", "categoria": "Categoria", "data": "Data"
+        }
+        larguras = {
+            "id": 45, "descricao": 280, "valor": 120,
+            "categoria": 160, "data": 120
+        }
+        for coluna in colunas:
+            self.tabela.heading(coluna, text=cabecalhos[coluna])
+            alinhamento = "w" if coluna == "descricao" else "center"
+            self.tabela.column(
+                coluna, width=larguras[coluna], anchor=alinhamento
+            )
 
         barra_rolagem = ttk.Scrollbar(
             quadro_lista, orient="vertical", command=self.tabela.yview
         )
         self.tabela.configure(yscrollcommand=barra_rolagem.set)
-
         self.tabela.pack(side="left", fill="both", expand=True)
         barra_rolagem.pack(side="right", fill="y")
 
         ttk.Button(
-            quadro_lista,
-            text="Excluir gasto selecionado",
+            quadro_lista, text="Excluir gasto selecionado",
             command=self.excluir_gasto
         ).pack(anchor="e", pady=(8, 0))
 
-        # Resumo financeiro
+        # Resumo financeiro do mês selecionado.
         quadro_resumo = ttk.LabelFrame(
-            self.janela, text="Resumo financeiro", padding=10
+            self.janela, text="Resumo financeiro mensal", padding=10
         )
         quadro_resumo.pack(fill="x", padx=15, pady=(5, 15))
 
         self.rotulo_total = ttk.Label(
-            quadro_resumo,
-            text="Total gasto: R$ 0,00",
-            font=("Arial", 12, "bold")
+            quadro_resumo, text="Total gasto: R$ 0,00",
+            font=("Arial", 11, "bold")
         )
-        self.rotulo_total.pack(anchor="w")
+        self.rotulo_total.pack(anchor="w", pady=2)
+
+        self.rotulo_saldo = ttk.Label(
+            quadro_resumo, text="Saldo disponível: defina um orçamento.",
+            font=("Arial", 11, "bold")
+        )
+        self.rotulo_saldo.pack(anchor="w", pady=2)
+
+        self.rotulo_status = ttk.Label(
+            quadro_resumo, text="Defina um orçamento para acompanhar seu limite."
+        )
+        self.rotulo_status.pack(anchor="w", pady=2)
+
+        ttk.Label(
+            quadro_resumo, text="Gastos por categoria:",
+            font=("Arial", 10, "bold")
+        ).pack(anchor="w", pady=(8, 2))
 
         self.rotulo_categorias = ttk.Label(
-            quadro_resumo,
-            text="Ainda não há gastos cadastrados.",
+            quadro_resumo, text="Ainda não há gastos neste mês.",
             justify="left"
         )
-        self.rotulo_categorias.pack(anchor="w", pady=(5, 0))
+        self.rotulo_categorias.pack(anchor="w")
+
+    @staticmethod
+    def formatar_moeda(valor):
+        return (
+            f"R$ {valor:,.2f}"
+            .replace(",", "X").replace(".", ",").replace("X", ".")
+        )
+
+    def periodo_selecionado(self):
+        mes = self.meses.index(self.selecao_mes.get()) + 1
+        ano = int(self.selecao_ano.get())
+        return mes, ano
+
+    def alterar_periodo(self):
+        self.atualizar_tela()
+
+    def atualizar_tela(self):
+        self.atualizar_tabela()
+        self.atualizar_resumo()
 
     def adicionar_gasto(self):
         descricao = self.entrada_descricao.get().strip()
         valor_texto = self.entrada_valor.get().strip().replace(",", ".")
         categoria = self.selecao_categoria.get()
-        data_gasto = self.entrada_data.get().strip()
+        data_texto = self.entrada_data.get().strip()
 
         if not descricao:
             messagebox.showwarning("Atenção", "Informe a descrição do gasto.")
@@ -277,17 +374,17 @@ class AplicacaoGastos:
         except ValueError:
             messagebox.showwarning(
                 "Valor inválido",
-                "Informe um valor numérico maior que zero. Exemplo: 25,50."
+                "Digite um valor maior que zero. Exemplo: 25,50."
             )
             self.entrada_valor.focus()
             return
 
         try:
-            data_validada = date.fromisoformat(data_gasto)
+            data_validada = date.fromisoformat(data_texto)
         except ValueError:
             messagebox.showwarning(
                 "Data inválida",
-                "Informe uma data válida no formato AAAA-MM-DD."
+                "Use uma data válida no formato AAAA-MM-DD."
             )
             self.entrada_data.focus()
             return
@@ -296,84 +393,148 @@ class AplicacaoGastos:
             messagebox.showwarning("Atenção", "Selecione uma categoria válida.")
             return
 
+        mes_gasto, ano_gasto = data_validada.month, data_validada.year
+        total_anterior = self.banco.total_mensal(mes_gasto, ano_gasto)
+
         gasto = GastosPessoais(
             descricao, valor, categoria, data_validada.isoformat()
         )
         self.banco.adicionar_gasto(gasto)
 
+        # Atualiza o período exibido para o mês da data cadastrada.
+        self.selecao_mes.current(mes_gasto - 1)
+        anos = list(self.selecao_ano["values"])
+        if str(ano_gasto) not in anos:
+            anos.append(str(ano_gasto))
+            anos.sort()
+            self.selecao_ano["values"] = anos
+        self.selecao_ano.set(str(ano_gasto))
+
         self.entrada_descricao.delete(0, tk.END)
         self.entrada_valor.delete(0, tk.END)
+        self.entrada_data.delete(0, tk.END)
+        self.entrada_data.insert(0, date.today().isoformat())
+
+        self.atualizar_tela()
         self.entrada_descricao.focus()
 
-        self.atualizar_tabela()
+        orcamento = self.banco.obter_orcamento(mes_gasto, ano_gasto)
+        total_novo = total_anterior + valor
+        if orcamento > 0 and total_anterior < orcamento <= total_novo:
+            messagebox.showwarning(
+                "Orçamento atingido",
+                "Atenção! Este gasto fez você atingir ou ultrapassar "
+                "o orçamento definido para o mês."
+            )
+        else:
+            messagebox.showinfo("Sucesso", "Gasto cadastrado com sucesso!")
+
+    def salvar_orcamento(self):
+        texto = self.entrada_orcamento.get().strip().replace(",", ".")
+        try:
+            valor = float(texto)
+            if valor <= 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning(
+                "Orçamento inválido",
+                "Informe um orçamento maior que zero. Exemplo: 1500,00."
+            )
+            self.entrada_orcamento.focus()
+            return
+
+        mes, ano = self.periodo_selecionado()
+        self.banco.salvar_orcamento(mes, ano, valor)
         self.atualizar_resumo()
-        messagebox.showinfo("Sucesso", "Gasto cadastrado com sucesso!")
+        messagebox.showinfo(
+            "Sucesso",
+            f"Orçamento de {self.meses[mes - 1]} de {ano} salvo com sucesso!"
+        )
 
     def atualizar_tabela(self):
         for item in self.tabela.get_children():
             self.tabela.delete(item)
 
+        mes, ano = self.periodo_selecionado()
         categoria = self.filtro_categoria.get()
-        gastos = self.banco.listar_gastos(categoria)
-
-        for gasto in gastos:
-            gasto_id, descricao, valor, categoria, data_gasto = gasto
+        for gasto in self.banco.listar_gastos(mes, ano, categoria):
+            gasto_id, descricao, valor, categoria_gasto, data_gasto = gasto
             self.tabela.insert(
-                "",
-                tk.END,
+                "", tk.END,
                 values=(
-                    gasto_id,
-                    descricao,
-                    f"R$ {valor:.2f}".replace(".", ","),
-                    categoria,
-                    data_gasto
+                    gasto_id, descricao, self.formatar_moeda(valor),
+                    categoria_gasto, data_gasto
                 )
             )
 
     def excluir_gasto(self):
         selecionados = self.tabela.selection()
-
         if not selecionados:
             messagebox.showwarning(
-                "Nenhum gasto selecionado",
-                "Selecione um gasto na tabela antes de excluí-lo."
+                "Atenção", "Selecione um gasto na tabela antes de excluí-lo."
             )
             return
 
         item = self.tabela.item(selecionados[0])
         gasto_id = item["values"][0]
-
-        confirmar = messagebox.askyesno(
+        if messagebox.askyesno(
             "Confirmar exclusão",
             "Tem certeza de que deseja excluir este gasto?"
-        )
-
-        if confirmar:
+        ):
             self.banco.excluir_gasto(gasto_id)
-            self.atualizar_tabela()
-            self.atualizar_resumo()
+            self.atualizar_tela()
 
     def atualizar_resumo(self):
-        total = self.banco.total_geral()
-        total_formatado = f"R$ {total:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-        self.rotulo_total.config(text=f"Total gasto: {total_formatado}")
+        mes, ano = self.periodo_selecionado()
+        total = self.banco.total_mensal(mes, ano)
+        orcamento = self.banco.obter_orcamento(mes, ano)
+        saldo = orcamento - total
 
-        totais = self.banco.consultar_totais()
+        self.rotulo_total.config(
+            text=f"Total gasto: {self.formatar_moeda(total)}"
+        )
+        self.rotulo_orcamento.config(
+            text=f"Orçamento: {self.formatar_moeda(orcamento)}"
+        )
 
-        if not totais:
-            texto = "Ainda não há gastos cadastrados."
-        else:
-            linhas = []
-            for categoria, valor in totais:
-                valor_formatado = (
-                    f"R$ {valor:,.2f}"
-                    .replace(",", "X")
-                    .replace(".", ",")
-                    .replace("X", ".")
+        self.entrada_orcamento.delete(0, tk.END)
+        if orcamento > 0:
+            self.entrada_orcamento.insert(
+                0, f"{orcamento:.2f}".replace(".", ",")
+            )
+            self.rotulo_saldo.config(
+                text=f"Saldo disponível: {self.formatar_moeda(saldo)}"
+            )
+            if saldo < 0:
+                self.rotulo_status.config(
+                    text=f"Orçamento ultrapassado em "
+                         f"{self.formatar_moeda(abs(saldo))}."
                 )
-                linhas.append(f"{categoria}: {valor_formatado}")
-            texto = " | ".join(linhas)
+            elif saldo == 0:
+                self.rotulo_status.config(
+                    text="Você atingiu exatamente o limite do orçamento."
+                )
+            else:
+                self.rotulo_status.config(
+                    text=f"Você ainda pode gastar {self.formatar_moeda(saldo)}."
+                )
+        else:
+            self.rotulo_saldo.config(
+                text="Saldo disponível: defina um orçamento."
+            )
+            self.rotulo_status.config(
+                text="Não há orçamento definido para este mês."
+            )
 
+        totais = self.banco.totais_por_categoria(mes, ano)
+        if totais:
+            linhas = [
+                f"{categoria}: {self.formatar_moeda(valor)}"
+                for categoria, valor in totais
+            ]
+            texto = "   |   ".join(linhas)
+        else:
+            texto = "Ainda não há gastos neste mês."
         self.rotulo_categorias.config(text=texto)
 
     def ao_fechar(self):
@@ -381,10 +542,7 @@ class AplicacaoGastos:
         self.janela.destroy()
 
 
-# ============================================================
-# INICIALIZAÇÃO DO PROGRAMA
-# ============================================================
 if __name__ == "__main__":
     janela = tk.Tk()
-    app = AplicacaoGastos(janela)
+    aplicacao = AplicacaoGastos(janela)
     janela.mainloop()
