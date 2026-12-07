@@ -20,7 +20,7 @@
   forma mais visível.
 
 - Biblioteca:
- abc
+ sqlite3, tkinter, messagebox, datatime
 
 - Distribuição de Tarefas:
 Davi Rocha Dantas (Montou o relatório e Gestão do Projeto)
